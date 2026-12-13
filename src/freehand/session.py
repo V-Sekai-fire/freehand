@@ -1092,6 +1092,19 @@ def own_command() -> str:
     import shutil
     import sys
     found = shutil.which("freehand")
-    if found and Path(found).resolve().parent == Path(sys.executable).parent:
+    if found and (Path(found).resolve().parent == Path(sys.executable).parent
+                  or _launches(Path(found), sys.executable)):
         return "freehand"
     return f"{shlex.quote(sys.executable)} -m freehand"
+
+
+def _launches(script: Path, interpreter: str) -> bool:
+    """Whether *script* is a launcher that runs *interpreter*. The rpm and deb put `freehand` in /usr/bin as a shell
+    script that execs /opt/freehand/python/bin/python3.12 with /opt/freehand/lib on sys.path; that interpreter
+    alone cannot import freehand, so `<interpreter> -m freehand` fails there and `freehand` is the command."""
+    try:
+        with script.open("rb") as f:
+            head = f.read(4096)
+    except OSError:
+        return False
+    return head.startswith(b"#!") and interpreter.encode() in head

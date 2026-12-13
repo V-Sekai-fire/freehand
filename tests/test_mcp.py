@@ -175,6 +175,20 @@ def test_a_session_is_told_the_servers_names_and_how_bash_reaches_them(tmp_path)
     assert "<mcp_servers>" in session.context_block(tmp_path, project=False)  # the person's own, whatever the folder
 
 
+def test_a_launcher_script_on_path_that_runs_this_interpreter_is_the_command(tmp_path, monkeypatch):
+    # the rpm and deb: /usr/bin/freehand is a shell script that execs the bundled interpreter, which cannot import
+    # freehand by itself, so `<interpreter> -m freehand` fails and `freehand` is the command that works
+    def launcher(interpreter: str) -> None:
+        script = tmp_path / "freehand"
+        script.write_text(f"#!/bin/sh\nexec {interpreter} -P -c 'from freehand.cli import main' \"$@\"\n")
+        script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    launcher(sys.executable)
+    assert session.own_command() == "freehand"
+    launcher("/some/other/python3.12")                                          # another installation's launcher
+    assert session.own_command().endswith(" -m freehand")
+
+
 def test_the_model_reaches_a_server_with_a_command(stdio_server, tmp_path):
     from fakes import FakeResponses, call, say
     from freehand import control
