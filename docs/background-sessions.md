@@ -1,6 +1,31 @@
 # Background sessions: fork, detach, and swap foreground
 
-**Status:** Proposal · **Scope:** `session.py`, `control.py`, `cli.py`, the web UI's session list
+**Status:** Partly implemented · **Scope:** `session.py`, `control.py`, `cli.py`, the web UI's session list
+
+## What is implemented: watches
+
+`/watch TASK` (`freehand watch TASK`) is the first use of the three operations below: a **fork** that runs TASK
+detached, can be brought to the **foreground**, and is **absorbed** back. The code is `watch.py`.
+
+| Here | In the terminal and the shell |
+|---|---|
+| fork and detach | `/watch TASK`; also in the middle of a turn, from the transcript as last saved |
+| list, stop | `/bg`, `/bg stop ID` |
+| foreground | `/fg ID`; a watch that still runs is drawn from its journal as it goes |
+| absorb, with the four rules | `/absorb [ID] [RULE]`, `freehand absorb ID [--into ID] [--merge RULE]` |
+
+Where it differs from the proposal:
+
+- Each watch has a process of its own instead of running in the Freehand that started it, so it outlives the window.
+  That process holds `.state/watch.lock`; whether a watch runs is read from the lock, not from `meta.json`.
+- There is no **needs you** state. Nothing in the terminal lets the model ask in the middle of a turn, so a watch with
+  a question ends its turn with it and is *done*. The states are running, done, failed, stopped, and dead (its process
+  went without recording an end).
+- The fork point is the common prefix, as proposed. `session.json` also records how long the prefix was, which is what
+  tells an edit of the shared part from a short one.
+- When both sides are kept, one harness note marks the seam in the transcript. The source's snapshots are not listed.
+
+Not built: detaching a turn that already runs, a sandbox per session, and the web interface.
 
 Freehand can already fork a session (`session.fork`, `/fork`, `--resume ID --fork`). What it cannot do is
 *keep one running while you look at another*, and *move the foreground between them*. This is that.

@@ -99,6 +99,10 @@ sharing.
 | `/undo` | restore the files to before one of your messages, one turn at a time |
 | `/copy` | copy the model's last reply as Markdown; `/copy N` the Nth from the end, `/copy code` a code block |
 | `/fork` (or `/branch`) | go on in a copy of this session; it stays as it was (`--resume ID --fork` from the shell) |
+| `/watch` TASK | a fork of this session works on TASK in the background; you are told here when it ends |
+| `/bg` (`/bg stop ID`) | the background sessions of this folder and their state; end one |
+| `/fg` ID | bring a background session to the foreground, live if it still runs; the current one goes back |
+| `/absorb` [ID] [RULE] | put a finished watch's turns back onto the session it was forked from |
 | `/vim` | vim keys in the input, or the usual ones again (`editor_mode` in config) |
 | `/mouse` | leave selection and scrolling to the terminal, or take them back (`mouse` in config) |
 | `/export` | save the session as a self-contained web page |
@@ -108,6 +112,19 @@ sharing.
 | `/login` | continue with ChatGPT or Claude, or paste an API key (typed unseen) |
 | `/logout` | remove the ChatGPT or Claude sign-in or a saved key; asks which when there are several |
 | `/help`, `/quit` (or `/exit`) | commands by group and the keys; leave |
+
+### Watching something without waiting for it
+
+`/watch tell me when the build ends` forks the conversation, sends the fork that message and runs it in a process of
+its own, so this session stays free and the watch goes on when the window closes. If nothing happened here meanwhile,
+`/absorb` simply continues from the watch. If both sessions went on, it asks how to put them together: this session's
+turns first (`ours`), the watch's first (`theirs`), or one side only (`discard-a` drops this session's turns since the
+fork, `discard-b` the watch's). The absorbed fork moves to `~/.freehand/trash`.
+
+The same from the shell: `freehand watch TASK`, `freehand bg`, `freehand fg ID`, `freehand absorb ID [--merge RULE]`.
+
+A watch is a full session: its model calls cost what a turn costs, it works on the same files as the session it came
+from, and `/undo` does not cover what it changed while in the background.
 
 With `auto`, supported terminals notify Freehand when their appearance changes. Other terminals are detected at
 startup; run `/theme auto` again to request a fresh background reading. Explicit `light` and `dark` selections stay
