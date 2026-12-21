@@ -143,8 +143,10 @@ def start(source: Path, task: str) -> Path:
     # gone. The commands the model runs do not inherit it (subprocess closes what it is not told to pass).
     with open(d / ".state" / "watch.lock", "a+") as lock, open(d / "log" / "watch.log", "ab") as log:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        # Not `-m freehand`: in the packaged install only the launcher puts the package on the path.
-        code = (f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r}); "
+        # Not `-m freehand`: in the packaged install only the launcher puts the package on the path. With -c Python
+        # looks for modules in the working directory first, which is the project's: its json.py would be run.
+        package = str(Path(__file__).resolve().parents[1])
+        code = (f"import sys; sys.path[:] = [{package!r}] + [p for p in sys.path if p]; "
                 "from freehand import watch; sys.exit(watch.work(sys.argv[1]))")
         process = subprocess.Popen([sys.executable, "-c", code, str(d)], cwd=session.info(d).get("cwd") or None,
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
