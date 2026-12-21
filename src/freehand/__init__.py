@@ -1,3 +1,3 @@
 """Freehand: an agent harness that leaves the decisions to the model."""
 
-__version__ = "0.1.5a20261215185636"
+__version__ = "0.1.5a20261221224427"

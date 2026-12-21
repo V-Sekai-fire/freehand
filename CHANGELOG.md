@@ -6,6 +6,15 @@ All notable changes to Freehand are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.5-0.20261221224427-ea09cca755b5] - 2026-12-21
+
+A pre-release of `main` at ea09cca, named by its Go pseudo-version (Python: `0.1.5a20261221224427`).
+
+### Added
+- Watches: `/watch TASK` forks the session and lets the fork work on TASK in the background, also while the model
+  works. `/bg` lists them, `/fg` brings one to the foreground, and `/absorb` puts its turns back onto the session it
+  was forked from. The same from the shell: `freehand watch`, `bg`, `fg` and `absorb` (#17).
+
 ## [0.1.5-0.20261215185636-0e7677c4c102] - 2026-12-15
 
 A pre-release of `main` at 0e7677c, named by its Go pseudo-version (Python: `0.1.5a20261215185636`).
