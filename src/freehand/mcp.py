@@ -23,6 +23,7 @@ elicitation) are answered "not supported".
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -38,7 +39,12 @@ import urllib.error
 import urllib.request
 from collections import deque
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
 
 from freehand import __version__, mcp_oauth
 from freehand.runtime import auth
@@ -46,6 +52,8 @@ from freehand.runtime import auth
 PROTOCOL = "2025-06-18"
 TIMEOUT_S = 120.0
 DAEMON_IDLE_S = 300.0
+PING_S = 2.0                            # a persistent server that takes longer to answer a ping is busy, not gone
+START_S = 15.0                          # what a persistent server gets to start
 _SAFE_EXT = re.compile(r"^[a-z0-9]{1,10}$")
 
 
@@ -334,7 +342,15 @@ def _socket_path(name: str, spec: dict[str, Any]) -> Path:
 def _sock_call(sock_path: Path, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(timeout)
-        s.connect(str(sock_path))
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                s.connect(str(sock_path))
+                break
+            except BlockingIOError:     # Linux: as many callers wait as the socket's queue holds
+                if time.monotonic() > deadline:
+                    raise socket.timeout("timed out") from None
+                time.sleep(0.02)
         s.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
         s.shutdown(socket.SHUT_WR)
         chunks: list[bytes] = []
@@ -363,6 +379,7 @@ def serve_daemon(name: str, spec: dict[str, Any], idle_s: float = DAEMON_IDLE_S)
     try:
         srv.bind(str(sock_path))
         os.chmod(sock_path, 0o600)
+        mine = sock_path.stat().st_ino
     finally:
         os.umask(old_umask)
     srv.listen(16)
@@ -409,8 +426,12 @@ def serve_daemon(name: str, spec: dict[str, Any], idle_s: float = DAEMON_IDLE_S)
                         pass
                 last_active = time.time()
     finally:
+        # Before the socket is closed: a caller it then refuses starts another server, whose socket has this path. One
+        # that is there already is left alone.
+        with contextlib.suppress(OSError):
+            if sock_path.stat().st_ino == mine:
+                sock_path.unlink()
         srv.close()
-        sock_path.unlink(missing_ok=True)
     return 0
 
 
@@ -421,26 +442,53 @@ class PersistentClient:
         self.name, self.spec, self.timeout = name, spec, timeout
         self.sock = _socket_path(name, spec)
 
+    def _state(self) -> str:
+        """ready; busy (it takes callers but is in the middle of another's call, or still starting); or gone."""
+        try:
+            _sock_call(self.sock, {"op": "ping"}, timeout=PING_S)
+        except socket.timeout:
+            return "busy"
+        except (OSError, McpError, ValueError):
+            return "gone"
+        return "ready"
+
+    @contextlib.contextmanager
+    def _starting(self) -> Iterator[None]:
+        """Held by the one caller that starts the server; the others wait here and then find it running."""
+        if fcntl is None:
+            yield
+            return
+        with open(self.sock.with_suffix(".lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            yield
+
     def _ensure(self) -> None:
-        if self.sock.exists():
-            try:
-                _sock_call(self.sock, {"op": "ping"}, timeout=2.0)
+        # A busy server is not replaced: the call waits for its turn, as long as its own timeout allows.
+        if self._state() != "gone":
+            return
+        with self._starting():
+            if self._state() != "gone":
                 return
-            except (OSError, McpError, ValueError):
-                self.sock.unlink(missing_ok=True)
-        subprocess.Popen([sys.executable, "-m", "freehand", "mcp", "_daemon", self.name],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
-        deadline = time.time() + min(15.0, self.timeout)
-        while time.time() < deadline:
-            if self.sock.exists():
-                try:
-                    _sock_call(self.sock, {"op": "ping"}, timeout=2.0)
+            self.sock.unlink(missing_ok=True)
+            process = subprocess.Popen([sys.executable, "-m", "freehand", "mcp", "_daemon", self.name],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       start_new_session=True)
+            deadline = time.monotonic() + min(START_S, self.timeout)
+            while time.monotonic() < deadline:
+                if self.sock.exists() and self._state() == "ready":
                     return
-                except (OSError, McpError, ValueError):
-                    pass
-            time.sleep(0.05)
-        raise McpError("the persistent server did not start in time")
+                if process.poll() is not None:
+                    raise McpError("the persistent server did not start")
+                time.sleep(0.05)
+            raise McpError("the persistent server did not start in time")
+
+    def _ask(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return _sock_call(self.sock, payload, self.timeout)
+        except socket.timeout:
+            raise McpError(f"the persistent server did not answer within {self.timeout:g}s") from None
+        except (OSError, ValueError) as exc:
+            raise McpError(f"the persistent server went away: {exc}") from None
 
     def __enter__(self) -> "PersistentClient":
         self._ensure()
@@ -450,11 +498,10 @@ class PersistentClient:
         pass
 
     def tools(self) -> list[dict[str, Any]]:
-        return list(_sock_call(self.sock, {"op": "tools"}, self.timeout).get("tools") or [])
+        return list(self._ask({"op": "tools"}).get("tools") or [])
 
     def call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        return dict(_sock_call(self.sock, {"op": "call", "tool": tool, "arguments": arguments},
-                               self.timeout).get("result") or {})
+        return dict(self._ask({"op": "call", "tool": tool, "arguments": arguments}).get("result") or {})
 
 
 def open_client(name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S) -> Any:
