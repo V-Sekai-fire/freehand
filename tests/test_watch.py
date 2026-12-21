@@ -203,6 +203,14 @@ def test_a_watch_whose_process_was_killed_is_dead_not_running(tmp_path, api):
     assert ended(d, 5) == "dead"                # though the command it had started is still there: it has no lock
 
 
+def test_a_watch_does_not_import_the_projects_files(tmp_path, api):
+    api([[say("noted")], [say("it ended")]])
+    a = base(tmp_path)
+    (tmp_path / "json.py").write_text("raise SystemExit('the json.py of the project was run')\n")
+    d = watch.start(a, "wait for it")
+    assert ended(d) == "done", (d / "log" / "watch.log").read_text()
+
+
 def test_a_failed_watch_says_why(tmp_path, api):
     srv = api([[say("noted")]])
     a = base(tmp_path)
