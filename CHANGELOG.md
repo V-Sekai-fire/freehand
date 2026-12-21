@@ -6,6 +6,15 @@ All notable changes to Freehand are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.5-0.20261221234319-9bc61dca4b3a] - 2026-12-21
+
+A pre-release of `main` at 9bc61dc, named by its Go pseudo-version (Python: `0.1.5a20261221234319`).
+
+### Fixed
+- Persistent MCP servers: callers that arrive together start one server instead of one each, and a server busy with a
+  slow call is waited for instead of being replaced. A call that times out is reported in words, and a server that
+  cannot start fails at once (#19).
+
 ## [0.1.5-0.20261221225356-e3a32d0aca31] - 2026-12-21
 
 A pre-release of `main` at e3a32d0, named by its Go pseudo-version (Python: `0.1.5a20261221225356`).
