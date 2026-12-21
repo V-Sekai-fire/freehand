@@ -743,6 +743,9 @@ def fork(d: Path, items: list[dict[str, Any]] | None = None, messages: list[dict
     copy.items = list(items)
     copy.save_transcript()
     copy.save_meta()
+    saved = json.loads((new / "session.json").read_text(encoding="utf-8"))
+    saved["forked_from"] = {"id": d.name, "items": len(items)}    # where `freehand absorb` takes it back to
+    _atomic_write_json(new / "session.json", saved)
     title = src.get("title") or "Untitled"
     set_title(new, title if title.endswith("(branch)") else f"{title} (branch)")
     return new

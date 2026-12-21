@@ -40,7 +40,7 @@ from rich.table import Table
 from rich.text import Text
 
 from freehand import (__version__, brand, cli, connections, export, hooks, inputs, meter, session, style, tui,
-                      usercommands)
+                      usercommands, watch)
 from freehand.runtime import auth, providers
 from freehand.runtime.agent import (Agent, Cancelled, SessionBusy, claude_plan_signs, image_mime, image_part,
                                     plan_signs)
@@ -62,6 +62,10 @@ COMMAND_GROUPS = [
     ("Session", {
         "/new": "start a new session in this directory",
         "/resume": "switch to an earlier session (ctrl+a: every folder's; ctrl+r renames, ctrl+d deletes)",
+        "/watch": "fork this session and let the fork work on a task in the background (/watch TASK)",
+        "/bg": "background sessions and how they are doing (/bg stop ID ends one)",
+        "/fg": "bring a background session to the foreground (/fg ID)",
+        "/absorb": "put a finished watch's turns back onto the session it was forked from",
         "/rename": "give this session a title",
         "/status": "model, credentials, context and cost of this session",
         "/quit": "leave (Ctrl-D also works)",
@@ -83,7 +87,7 @@ COMMAND_GROUPS = [
     }),
 ]
 COMMANDS = {name: about for _, group in COMMAND_GROUPS for name, about in group.items()}
-NEEDS_ARG = {"/rename"}
+NEEDS_ARG = {"/rename", "/watch"}
 SCROLLBACK_LINES = 5000                   # of the conversation, written to the terminal on leaving the full screen
 # the words other coding agents use for these, so that habit does not end in "no command"; not in the menu
 ALIASES = {"/exit": "/quit", "/clear": "/new", "/branch": "/fork"}
@@ -1225,7 +1229,7 @@ class Interactive:
     message for its next step; Esc or Ctrl-C stops the turn; Ctrl-D quits when idle."""
 
     BUSY_OK = {"/help", "/status", "/usage", "/thinking", "/theme", "/skills", "/diff", "/copy", "/quit", "/vim",
-               "/mouse"}
+               "/mouse", "/watch", "/bg"}
 
     def __init__(self, session_dir: Path, cwd: Path, *, console: Console | None = None,
                  pt_input: Any = None, pt_output: Any = None, first: str | None = None,
@@ -1276,6 +1280,9 @@ class Interactive:
         self.stage_closed = threading.Event()
         self.snap_lock = threading.Lock()                 # one git at a time in the snapshot repository
         self._last_snap: threading.Event | None = None    # latest background snapshot, awaited by undo/rewind/diff
+        self.watches_told: set[str] = set()               # watches whose end was said here
+        self.following = False                            # the session shown is a watch another process works on
+        self.shown = 0                                    # how many of its entries are on the screen
         self.asking: str | None = None                    # the question on screen in place of the input, by its title
         self.open(session_dir)
         self.setup_due = session.credentials_problem(self.agent.cfg) is not None   # the sign-in is offered once
@@ -1299,6 +1306,7 @@ class Interactive:
         self.snaps = Snapshots(session_dir, Path(self.agent.cfg.get("workdir") or self.cwd))
         self.snap_warned = False
         self._said, self._said_at = "", -1                # the reply being streamed, and the items before it
+        self.following = watch.running(session_dir)
 
     def observe(self, kind: str, data: dict[str, Any]) -> None:
         if kind == "delivered":
@@ -1562,7 +1570,8 @@ class Interactive:
         """The conversation so far, drawn as it looked live: each turn closed by its receipt ("Worked for …", as
         long as it took from your message to its last step), or by how it ended. The last REPLAY_STEPS steps, unless
         *every* (ctrl+o draws them all)."""
-        entries = [e for e in export.timeline(self.dir) if e["kind"] not in ("step", "shared", "refusal")]
+        entries = self.conversation()
+        self.shown = len(entries)
         r = self.renderer
         self.hidden_steps = 0 if every else max(len(entries) - REPLAY_STEPS, 0)
         if self.hidden_steps:
@@ -1585,13 +1594,64 @@ class Interactive:
             r.replay(e)
             last = e.get("ts") or (e.get("result") or {}).get("ts") or last
         r.end_group()
-        close()
+        if not self.following:
+            close()
         if not resumed:
             return
         head, tail = footer_parts(self.agent)
         share = context_share(self.agent)
         self.renderer.notice(f"Resumed · {self.agent.meta['turn']} model calls so far · {head}"
                              + (f" · {share:.0%} context" if share else "") + (f" · {tail}" if tail else ""))
+
+    def conversation(self) -> list[dict[str, Any]]:
+        """What the screen shows of the journal. While another process works on the session its last command may still
+        be running: it is left out until its result is there, since an entry is drawn once."""
+        entries = [e for e in export.timeline(self.dir) if e["kind"] not in ("step", "shared", "refusal")]
+        if self.following and entries and entries[-1].get("result", True) is None:
+            entries.pop()
+        return entries
+
+    def keep_watch(self) -> None:
+        """While the window is open: say when a watch forked from this session ends, and draw what a watch in the
+        foreground does as its process writes it down."""
+        while True:
+            time.sleep(1.0)
+            try:
+                if self.busy or self.asking or self.prompt is None:
+                    continue                           # said once the turn or the question is over
+                if self.following:
+                    self.follow_watch()
+                for d in watch.of(self.dir):
+                    if d.name not in self.watches_told and not watch.running(d):
+                        self.watches_told.add(d.name)
+                        self.watch_ended(watch.row(d))
+            except Exception:  # noqa: BLE001  (a session moved or half written: looked at again in a second)
+                continue
+
+    def follow_watch(self) -> None:
+        here, live = self.dir, watch.running(self.dir)
+        self.following = live
+        entries = self.conversation()
+        if here != self.dir:                           # another session was opened meanwhile
+            return
+        for e in entries[self.shown:]:
+            self.renderer.replay(e)
+        self.shown = len(entries)
+        self.renderer.end_group()
+        if not live:
+            self.agent.sync()
+            self.renderer.close_turn(Text(f"This watch is {watch.state(here)}. Your next message goes on from here; "
+                                          "/absorb puts it back onto the session it came from.", style="dim"))
+        self.refresh()
+
+    def watch_ended(self, r: dict[str, Any]) -> None:
+        said = next((x.strip() for x in r["summary"].splitlines() if x.strip()), "")
+        self.renderer.notice(f"Watch {r['state']}" + (f" after {r['took']}" if r["took"] else "")
+                             + f": {tui.fit(r['task'], 60)}" + (f" → {tui.fit(said, 200)}" if said else "")
+                             + f" · /absorb {r['id']} brings it back, /fg {r['id']} opens it",
+                             "ok" if r["state"] == "done" else "warn")
+        self.notify(30, r["state"])
+        self.refresh()
 
     def refresh_models_later(self) -> None:
         def work() -> None:
@@ -1618,6 +1678,7 @@ class Interactive:
         self.pt_input, self.pt_output = self.prompt.app.input, self.prompt.app.output
         self.terminal_theme = TerminalTheme(self.pt_input, self.pt_output, self.terminal_appearance)
         threading.Thread(target=self.follow_output, name="freehand-follow", daemon=True).start()
+        threading.Thread(target=self.keep_watch, name="freehand-watches", daemon=True).start()
         try:
             # Replies can arrive between prompts too; cooked mode would echo them into the conversation.
             with self.pt_input.raw_mode():
@@ -1758,6 +1819,11 @@ class Interactive:
             meant = f" Did you mean {near[0]}?" if near else ""
             self.say(f"No command {cmd}.{meant} /help lists them; a space first sends it to the model.", "warn")
             self.prefill = stripped                   # to correct: a guess put there, Enter would run it (/quit)
+            return None
+        if self.following:
+            self.prefill = text
+            self.say(f"This watch is still running; your message is back in the input. It can be sent once the watch "
+                     f"ends, or after /bg stop {self.dir.name}.", "warn")
             return None
         if not self.busy and session.credentials_problem(self.agent.cfg):
             self.prefill = text                       # the message waits in the input while the person signs in
@@ -2499,6 +2565,14 @@ class Interactive:
             self.say(f"New session {self.dir.name}", "dim")
         elif cmd == "/resume":
             self.resume()
+        elif cmd == "/watch":
+            self.watch(arg)
+        elif cmd == "/bg":
+            self.background(arg)
+        elif cmd == "/fg":
+            self.foreground(arg)
+        elif cmd == "/absorb":
+            self.absorb(arg)
         elif cmd == "/rename":
             if arg:
                 session.set_title(self.dir, arg)
@@ -2962,6 +3036,116 @@ class Interactive:
         self.start_over()
         self.say(f"Forked into {d.name}; the conversation goes on here. {before} is kept as it was: "
                  f"/resume or freehand --resume {before}.", "dim")
+
+    # ---- watches (docs/background-sessions.md) --------------------------------------------------------------------- #
+    def watch(self, task: str) -> None:
+        """/watch TASK: a fork of this conversation works on TASK in a process of its own; this one stays in front.
+        While the model works too: the fork then has everything but the step under way."""
+        if not task:
+            self.say("Usage: /watch <task>, e.g. /watch tell me when the build ends", "dim")
+            return
+        try:
+            d = watch.start(self.dir, task)
+        except watch.WatchError as exc:
+            self.say(f"Not started: {exc}", "warn")
+            return
+        self.say(f"Watching in the background as {d.name}. You will be told here when it ends; /bg lists it, /fg opens "
+                 "it.", "dim")
+
+    def background(self, arg: str) -> None:
+        action, _, wanted = arg.partition(" ")
+        if action == "stop":
+            d = self.named(wanted.strip())
+            if d is not None:
+                try:
+                    self.say(f"Stopped {d.name}." if watch.stop(d) else f"{d.name} is not running.", "dim")
+                except watch.WatchError as exc:
+                    self.say(str(exc), "err")
+            return
+        rows = [watch.row(d) for d in watch.every(self.cwd)]
+        if not rows:
+            self.say("No background sessions here. /watch TASK starts one.", "dim")
+            return
+        grid = Table.grid(padding=(0, 2))
+        grid.add_column(style="accent", no_wrap=True)
+        grid.add_column(no_wrap=True)
+        grid.add_column(style="dim", no_wrap=True)
+        grid.add_column(style="dim")
+        for r in rows:
+            grid.add_row(r["id"], r["state"], r["took"], r["task"])
+        self.renderer.info(grid)
+
+    def named(self, wanted: str) -> Path | None:
+        d = session.find(wanted) if wanted else None
+        if d is None:
+            self.say(f"No single session matches {wanted!r}: /bg lists the background ones.", "warn")
+        return d
+
+    def pick_watch(self, title: str, found: list[Path]) -> Path | None:
+        rows = [watch.row(d) for d in found]
+        pick = self.select(title, [(r["task"] or r["id"], f"{r['state']} · {r['took']}") for r in rows])
+        return found[pick] if pick is not None else None
+
+    def foreground(self, wanted: str) -> None:
+        """/fg: show another session here. Only the view changes: a watch that runs goes on in its own process."""
+        if wanted:
+            d = self.named(wanted)
+        else:
+            found = [d for d in watch.every(self.cwd) if d != self.dir]
+            if not found:
+                self.say("No background sessions here. /watch TASK starts one.", "dim")
+                return
+            d = self.pick_watch("Bring to the foreground", found)
+        if d is None or d == self.dir:
+            return
+        self._wait_snapshot()
+        before = self.dir.name
+        self.open(d)
+        self.forget_inputs()
+        self.start_over()
+        self.say(f"{before} is in the background: /fg {before} goes back to it."
+                 + (" This watch is still running and is shown as it goes." if self.following else ""), "dim")
+
+    def absorb(self, wanted: str) -> None:
+        """/absorb [ID] [RULE]: a watch's turns onto the session it was forked from. Without an ID: the watch shown
+        here, else one forked from this session."""
+        words = wanted.split()
+        rule = words.pop() if words and words[-1] in watch.RULES else None
+        if words:
+            source = self.named(words[0])
+        elif watch.record(self.dir):
+            source = self.dir
+        else:
+            ended = [d for d in watch.of(self.dir) if not watch.running(d)]
+            if not ended:
+                self.say("No finished watch of this session to absorb (/bg lists them).", "dim")
+                return
+            source = ended[0] if len(ended) == 1 else self.pick_watch("Absorb a watch", ended)
+        if source is None:
+            return
+        self._wait_snapshot()
+        while True:
+            try:
+                target = watch.absorb(source, None, rule)
+                break
+            except watch.NeedsRule as exc:
+                pick = self.select("How should the two be put together?", [(r, watch.RULES[r]) for r in exc.rules],
+                                   subtitle=f"{str(exc)[:1].upper()}{str(exc)[1:]}.", filterable=False)
+                if pick is None:
+                    return
+                rule = exc.rules[pick]
+            except (watch.WatchError, RuntimeError, OSError) as exc:
+                self.say(f"Not absorbed: {exc}", "warn")
+                return
+        if source == self.dir:
+            self.open(target)
+            self.forget_inputs()
+        elif target == self.dir:
+            self.agent.sync()                          # not opened anew: notes waiting for the model are kept
+            self.resumed = True
+        if self.dir == target:
+            self.start_over()
+        self.say(f"Absorbed {source.name} into {target.name}.", "dim")
 
     def resume(self) -> None:
         """This folder's sessions to switch to; ctrl+a every folder's. ctrl+r renames the one marked, ctrl+d moves

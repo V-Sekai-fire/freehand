@@ -771,6 +771,97 @@ def cmd_sessions(args: argparse.Namespace) -> int:
     return 0
 
 
+def _session_named(wanted: str | None) -> Path | None:
+    """A session by a unique prefix of its id; said on stderr when there is none."""
+    from freehand import session
+    d = session.find(wanted) if wanted else None
+    if d is None:
+        print(f"No single session matches {wanted!r} (see `freehand sessions` and `freehand bg`).", file=sys.stderr)
+    return d
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    """Fork a session and run a task in the fork, in the background."""
+    from freehand import session, watch
+    task = " ".join(args.task_words)
+    if task.strip() == "-":
+        task = sys.stdin.read()
+    here = Path(os.environ.get("FREEHAND_SESSION") or "")
+    if args.session:
+        source = _session_named(args.session)
+        if source is None:
+            return 1
+    elif here.parent == session.sessions_dir() and here.is_dir():     # run from a session's own bash
+        source = here
+    else:
+        found = session.for_cwd(Path.cwd())
+        if not found:
+            print("No session in this directory to fork; name one with --session.", file=sys.stderr)
+            return 1
+        source = found[0]["path"]
+    try:
+        d = watch.start(source, task)
+    except watch.WatchError as exc:
+        print(f"freehand watch: {exc}", file=sys.stderr)
+        return 1
+    print(d.name)
+    print(f"Watching in a fork of {source.name}. `freehand bg` lists it, `freehand fg {d.name}` opens it, "
+          f"`freehand absorb {d.name}` brings it back.", file=sys.stderr)
+    return 0
+
+
+def cmd_bg(args: argparse.Namespace) -> int:
+    from freehand import watch
+    if args.action == "stop":
+        d = _session_named(args.id)
+        if d is None:
+            return 1
+        try:
+            print(f"Stopped {d.name}" if watch.stop(d) else f"{d.name} is not running")
+        except watch.WatchError as exc:
+            print(f"freehand bg: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    rows = [watch.row(d) for d in watch.every(None if args.all else Path.cwd())]
+    for r in rows:
+        print(f"{r['id']}  {r['state']:<8} {r['took']:>7}  {r['task'][:80]}")
+    if not rows:
+        print("No background sessions." if args.all else "No background sessions here (--all: every folder).")
+    return 0
+
+
+def cmd_fg(args: argparse.Namespace) -> int:
+    from freehand import session, watch
+    d = _session_named(args.id) if args.id else next(iter(watch.every(Path.cwd())), None)
+    if d is None:
+        if not args.id:
+            print("No background sessions here.", file=sys.stderr)
+        return 1
+    cwd = Path(str(session.info(d).get("cwd") or Path.cwd()))
+    args.resume, args.cont, args.fork, args.first = d.name, False, False, None
+    return run_interactive(cwd if cwd.is_dir() else Path.cwd(), args, {})
+
+
+def cmd_absorb(args: argparse.Namespace) -> int:
+    from freehand import watch
+    source = _session_named(args.id)
+    into = _session_named(args.into) if args.into else None
+    if source is None or (args.into and into is None):
+        return 1
+    try:
+        target = watch.absorb(source, into, args.merge)
+    except watch.NeedsRule as exc:
+        print(f"freehand absorb: {exc}. Choose with --merge:", file=sys.stderr)
+        for rule in exc.rules:
+            print(f"  {rule:<10} {watch.RULES[rule]}", file=sys.stderr)
+        return 2
+    except watch.WatchError as exc:
+        print(f"freehand absorb: {exc}", file=sys.stderr)
+        return 1
+    print(f"Absorbed {source.name} into {target.name}")
+    return 0
+
+
 def cmd_trace(args: argparse.Namespace) -> int:
     """What every model call of a session was sent and got back, from its log/trace (see runtime/calltrace.py)."""
     import json
@@ -1299,6 +1390,24 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--html", action="store_true", help="export: a self-contained web page instead of Markdown")
     p.add_argument("-y", "--yes", action="store_true", help="rm: do not ask")
     p.set_defaults(func=cmd_sessions)
+    p = sub.add_parser("watch", help="fork a session and run TASK in the fork, in the background")
+    p.add_argument("task_words", nargs="+", metavar="TASK", help="the fork's next message (`-` reads standard input)")
+    p.add_argument("--session", help="the session to fork (default: the one this runs in, else the latest here)")
+    p.set_defaults(func=cmd_watch)
+    p = sub.add_parser("bg", help="background sessions (`freehand watch`): list, or stop one")
+    p.add_argument("action", nargs="?", choices=["list", "stop"], default="list")
+    p.add_argument("id", nargs="?", help="stop: session ID (a unique prefix is enough)")
+    p.add_argument("--all", action="store_true", help="list those of every directory")
+    p.set_defaults(func=cmd_bg)
+    p = sub.add_parser("fg", help="open a background session in this terminal")
+    p.add_argument("id", nargs="?", help="session ID (default: the latest watch in this directory)")
+    p.set_defaults(func=cmd_fg)
+    p = sub.add_parser("absorb", help="put a fork's turns back onto the session it was forked from")
+    p.add_argument("id", help="the fork's session ID (a unique prefix is enough)")
+    p.add_argument("--into", help="the session that takes them (default: the one it was forked from)")
+    p.add_argument("--merge", choices=["ours", "theirs", "discard-a", "discard-b"],
+                   help="when both went on after the fork: whose turns come first, or which side is dropped")
+    p.set_defaults(func=cmd_absorb)
     p = sub.add_parser("trace", help="what each model call of a session was sent and got back")
     p.add_argument("id", nargs="?", help="session ID (a unique prefix; default: the latest session here)")
     p.add_argument("--request", type=int, help="print request N exactly as it was sent (JSON)")
