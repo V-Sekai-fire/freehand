@@ -1,6 +1,7 @@
 """One persistent MCP server, however many callers ask for it at once."""
 from __future__ import annotations
 
+import errno
 import json
 import socket
 import sys
@@ -132,3 +133,25 @@ def test_a_server_that_cannot_start_fails_at_once(add):
         with mcp.open_client("one", spec, timeout=30) as client:
             client.call("ping", {})
     assert time.time() - began < 10         # not the 15 s given to one that is still starting
+
+
+def test_an_answer_from_a_server_that_has_already_closed_is_read(tmp_path, monkeypatch):
+    path = tmp_path / "s"
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(path))
+    server.listen(1)
+
+    def answer():
+        conn, _ = server.accept()
+        with conn:
+            assert conn.recv(65536).endswith(b"\n")
+            conn.sendall(b'{"ok": true}\n')
+
+    def closed_already(self, how):              # what macOS says once the other side is gone
+        raise OSError(errno.ENOTCONN, "Socket is not connected")
+    monkeypatch.setattr(socket.socket, "shutdown", closed_already)
+    t = threading.Thread(target=answer)
+    t.start()
+    assert mcp._sock_call(path, {"op": "ping"}, 5.0) == {"ok": True}
+    t.join(5)
+    server.close()
