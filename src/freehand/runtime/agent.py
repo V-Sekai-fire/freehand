@@ -70,7 +70,7 @@ StreamFailure, StreamInterrupted = _providers.StreamFailure, _providers.StreamIn
 iter_sse, read_stream = _providers.iter_sse, _providers.read_stream
 image_mime = _providers.image_mime
 
-VERSION = "0.1.5a20261221234319"
+VERSION = "0.1.5a20261222033300"
 H = Path(os.environ.get("FREEHAND_SESSION", "/freehand"))
 TRANSCRIPT_REF = "$FREEHAND_SESSION/transcript.json"   # how the prompt names the transcript (see load_prompt)
 RUNTIME_DIR = Path(__file__).resolve().parent

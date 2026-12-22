@@ -6,6 +6,19 @@ All notable changes to Freehand are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.5-0.20261222033300-219f774449da] - 2026-12-22
+
+A pre-release of `main` at 219f774, named by its Go pseudo-version (Python: `0.1.5a20261222033300`).
+
+### Changed
+- A watch that is done is absorbed by itself: the terminal that has its session open puts the watch's turns after that
+  session's own and shows its reply, once nothing goes on there. A watch that failed or was stopped, or that would drop
+  one side, is left to you. `"absorb_watches": false` keeps the old behaviour (#20).
+
+### Fixed
+- On macOS a call to a persistent MCP server could lose its answer with "Socket is not connected" (#20).
+- The desktop build takes `plist` and `semver` versions without known vulnerabilities (#21).
+
 ## [0.1.5-0.20261221234319-9bc61dca4b3a] - 2026-12-21
 
 A pre-release of `main` at 9bc61dc, named by its Go pseudo-version (Python: `0.1.5a20261221234319`).
