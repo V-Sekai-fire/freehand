@@ -13,6 +13,7 @@ detached, can be brought to the **foreground**, and is **absorbed** back. The co
 | list, stop | `/bg`, `/bg stop ID` |
 | foreground | `/fg ID`; a watch that still runs is drawn from its journal as it goes |
 | absorb, with the four rules | `/absorb [ID] [RULE]`, `freehand absorb ID [--into ID] [--merge RULE]` |
+| absorb by itself | the terminal that has the session open, once the watch is done and nothing goes on here |
 
 Where it differs from the proposal:
 
@@ -23,6 +24,8 @@ Where it differs from the proposal:
   went without recording an end).
 - The fork point is the common prefix, as proposed. `session.json` also records how long the prefix was, which is what
   tells an edit of the shared part from a short one.
+- Absorbing by itself uses the rule `ours`, the one that drops nothing and keeps the order in which this session saw
+  things. A watch that is failed, stopped or dead, or that only a `discard` rule could absorb, is left to the person.
 - When both sides are kept, one harness note marks the seam in the transcript. The source's snapshots are not listed.
 
 Not built: detaching a turn that already runs, a sandbox per session, and the web interface.

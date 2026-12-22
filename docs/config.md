@@ -366,6 +366,7 @@ See [Trust and permissions](usage.md#trust-and-permissions).
 | `web_projects` | lists `added`, `hidden` | none | folders added to, and taken off, the page's projects |
 | `context_bar` | `line`, `wide`, `block` | `wide` | the shape of the context bar in the footer |
 | `notify` | `bell`, `system`, `off` | `bell` | what happens when a turn longer than 30 seconds ends |
+| `absorb_watches` | `true`, `false` | `true` | a watch that is done is absorbed by the terminal that has its session open; `false` only says that it ended |
 | `session_titles` | `auto`, `off` | `auto` | `auto` names a session after its first exchange, with one small call to its model (low effort, not counted in its cost); `off` keeps the first line of your first message. A name you give is never replaced |
 
 ## A session's own `config.json`

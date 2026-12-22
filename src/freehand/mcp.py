@@ -352,7 +352,8 @@ def _sock_call(sock_path: Path, payload: dict[str, Any], timeout: float) -> dict
                     raise socket.timeout("timed out") from None
                 time.sleep(0.02)
         s.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-        s.shutdown(socket.SHUT_WR)
+        # The newline ends the request. No shutdown(SHUT_WR) after it: a quick server has answered and closed by then,
+        # and macOS reports that as ENOTCONN although the answer is there to read.
         chunks: list[bytes] = []
         while True:
             chunk = s.recv(65536)

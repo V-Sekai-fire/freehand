@@ -1281,6 +1281,8 @@ class Interactive:
         self.snap_lock = threading.Lock()                 # one git at a time in the snapshot repository
         self._last_snap: threading.Event | None = None    # latest background snapshot, awaited by undo/rewind/diff
         self.watches_told: set[str] = set()               # watches whose end was said here
+        self.absorbing = threading.Lock()                 # held while a finished watch's turns are put onto this session
+        self.handling = 0                                 # messages and commands being taken in: nothing is absorbed then
         self.following = False                            # the session shown is a watch another process works on
         self.shown = 0                                    # how many of its entries are on the screen
         self.asking: str | None = None                    # the question on screen in place of the input, by its title
@@ -1612,8 +1614,8 @@ class Interactive:
         return entries
 
     def keep_watch(self) -> None:
-        """While the window is open: say when a watch forked from this session ends, and draw what a watch in the
-        foreground does as its process writes it down."""
+        """While the window is open: absorb a watch forked from this session when it is done, or say how it ended, and
+        draw what a watch in the foreground does as its process writes it down."""
         while True:
             time.sleep(1.0)
             try:
@@ -1623,8 +1625,12 @@ class Interactive:
                     self.follow_watch()
                 for d in watch.of(self.dir):
                     if d.name not in self.watches_told and not watch.running(d):
+                        r = watch.row(d)
+                        absorbed = r["state"] == "done" and self.absorb_done(d)
+                        if absorbed is None:           # the person was quicker: looked at again when they are done
+                            break
                         self.watches_told.add(d.name)
-                        self.watch_ended(watch.row(d))
+                        self.watch_ended(r, absorbed)
             except Exception:  # noqa: BLE001  (a session moved or half written: looked at again in a second)
                 continue
 
@@ -1644,7 +1650,34 @@ class Interactive:
                                           "/absorb puts it back onto the session it came from.", style="dim"))
         self.refresh()
 
-    def watch_ended(self, r: dict[str, Any]) -> None:
+    def absorb_done(self, d: Path) -> bool | None:
+        """Put a finished watch's turns after this session's own, so nothing of either is dropped. False when that is
+        for the person to decide or cannot be done; None when they are sending something now."""
+        if session.load_settings().get("absorb_watches", True) is False:
+            return False
+        with self.absorbing:
+            if self.busy or self.handling or self.asking:
+                return None
+            self._wait_snapshot()
+            shown = len(self.conversation())
+            try:
+                watch.absorb(d, self.dir, "ours")
+            except (watch.WatchError, RuntimeError, OSError):
+                return False
+            self.agent.sync()                          # not opened anew: notes waiting for the model are kept
+            self.resumed = True
+            self.hidden_steps += len(self.conversation()) - shown
+            return True
+
+    def watch_ended(self, r: dict[str, Any], absorbed: bool = False) -> None:
+        if absorbed:
+            self.renderer.notice(f"Watch done after {r['took']}: {tui.fit(r['task'], 60)} · its turns are now part of "
+                                 "this conversation (ctrl+o shows them)", "ok")
+            self.renderer.replay({"kind": "assistant", "text": r["summary"]})
+            self.renderer.end_group()
+            self.notify(30, r["state"])
+            self.refresh()
+            return
         said = next((x.strip() for x in r["summary"].splitlines() if x.strip()), "")
         self.renderer.notice(f"Watch {r['state']}" + (f" after {r['took']}" if r["took"] else "")
                              + f": {tui.fit(r['task'], 60)}" + (f" → {tui.fit(said, 200)}" if said else "")
@@ -1783,6 +1816,15 @@ class Interactive:
         return text, images, labels, problems
 
     def handle(self, text: str) -> str | None:
+        """What was typed, a message or a command. One typed while a watch is being absorbed waits for that."""
+        with self.absorbing:
+            self.handling += 1
+        try:
+            return self.handle_input(text)
+        finally:
+            self.handling -= 1
+
+    def handle_input(self, text: str) -> str | None:
         stripped = text.strip()
         literal = bool(text[:1].isspace())
         if not literal and stripped.startswith("!"):
@@ -3049,8 +3091,8 @@ class Interactive:
         except watch.WatchError as exc:
             self.say(f"Not started: {exc}", "warn")
             return
-        self.say(f"Watching in the background as {d.name}. You will be told here when it ends; /bg lists it, /fg opens "
-                 "it.", "dim")
+        self.say(f"Watching in the background as {d.name}. When it is done its turns come back here; /bg lists it, /fg "
+                 "opens it.", "dim")
 
     def background(self, arg: str) -> None:
         action, _, wanted = arg.partition(" ")

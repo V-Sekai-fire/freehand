@@ -258,6 +258,7 @@ def test_the_terminal_watches_while_the_model_works_and_absorbs(tmp_path, api):
     api(by_content([("tell me", [say("the build ended")]),
                     ("long job", [call("bash", 1, command="sleep 8; echo over")]),
                     ("remember 42", [say("noted")]), ("over", [say("job over")])]))
+    session.save_setting("absorb_watches", False)
     a = session.create(tmp_path, interactive=True)
     drv = Driver(a, tmp_path)
     try:
@@ -303,4 +304,78 @@ def test_a_running_watch_is_shown_as_it_goes(tmp_path, api):
     drv.send("/absorb\r")                                               # from inside it: back to where it came from
     wait_until(lambda: f"Absorbed {d.name} into {a.name}" in drv.out, what="absorbing")
     assert drv.app.dir == a and "then this" in json.dumps(transcript(a))
+    drv.quit()
+
+
+def order(d, *texts):
+    items = json.dumps(transcript(d))
+    return [items.index(t) for t in texts]
+
+
+def test_a_watch_that_is_done_comes_back_by_itself_after_the_models_work(tmp_path, api):
+    srv = api(by_content([("tell me", [say("the build ended")]),
+                          ("long job", [call("bash", 1, command="sleep 5; echo over")]),
+                          ("remember 42", [say("noted")]), ("over", [say("job over")]), ("so?", [say("both known")])]))
+    a = session.create(tmp_path, interactive=True)
+    drv = Driver(a, tmp_path)
+    try:
+        drv.turn("remember 42")
+        drv.send("/watch tell me when the build ends\r")
+        wait_until(lambda: watch.of(a), what="the watch")
+        drv.send("long job\r")
+        wait_until(lambda: drv.app.busy, what="the turn")
+        [d] = watch.of(a)
+        assert ended(d) == "done"
+        time.sleep(1.5)                                                 # the window looks once a second
+        assert drv.app.busy and d.exists() and "Watch done" not in drv.out      # not into the middle of the work
+        wait_until(lambda: "its turns are now part of" in drv.out and "the build ended" in drv.out, what="absorbing")
+        assert not d.exists() and watch.of(a) == []
+        at = order(a, "noted", "job over", "the build ended")           # nothing dropped, this session's turns first
+        assert at == sorted(at)
+        drv.turn("so?")
+        assert has(srv.requests[-1], "job over") and has(srv.requests[-1], "the build ended")
+        drv.quit()
+    finally:
+        drv.app.agent.cancel()
+
+
+def test_a_message_sent_while_a_watch_comes_back_waits_and_knows_of_it(tmp_path, api, monkeypatch):
+    srv = api(by_content([("remember 42", [say("noted")]), ("tell me", [say("the build ended")]),
+                          ("quick one", [say("answered")])]))
+    a = base(tmp_path)
+    real, under_way = watch.absorb, []
+
+    def slow(*args):
+        under_way.append(True)
+        time.sleep(1.5)
+        return real(*args)
+    monkeypatch.setattr(watch, "absorb", slow)
+    drv = Driver(a, tmp_path)
+    watch.start(a, "tell me")
+    wait_until(lambda: under_way, 30, "absorbing to begin")
+    drv.send("quick one\r")
+    wait_until(lambda: "answered" in drv.out, 30, "the reply")
+    drv.wait_idle()
+    assert has(srv.requests[-1], "the build ended")
+    at = order(a, "noted", "the build ended", "quick one", "answered")
+    assert at == sorted(at)
+    drv.quit()
+
+
+@pytest.mark.parametrize("why", ["failed", "edited", "cut"])
+def test_a_watch_that_needs_a_decision_is_left_to_the_person(tmp_path, api, why):
+    said = {"status": 400, "error": {"message": "no such thing"}} if why == "failed" else [say("the build ended")]
+    api(by_content([("remember 42", [say("noted")]), ("tell me", said)]))
+    a = base(tmp_path)
+    d = watch.start(a, "tell me")
+    assert ended(d) == ("failed" if why == "failed" else "done")
+    data = json.loads((a / "transcript.json").read_text())
+    if why == "edited":
+        data["items"][0]["content"][0]["text"] = "remember 43"
+    elif why == "cut":
+        data["items"] = data["items"][:1]
+    (a / "transcript.json").write_text(json.dumps(data))
+    drv = Driver(a, tmp_path)
+    wait_until(lambda: f"/absorb {d.name} brings it back" in " ".join(drv.out.split()), 30, "the notice")
+    assert d.exists() and "the build ended" not in json.dumps(transcript(a))
     drv.quit()
