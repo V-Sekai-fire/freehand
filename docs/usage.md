@@ -99,10 +99,10 @@ sharing.
 | `/undo` | restore the files to before one of your messages, one turn at a time |
 | `/copy` | copy the model's last reply as Markdown; `/copy N` the Nth from the end, `/copy code` a code block |
 | `/fork` (or `/branch`) | go on in a copy of this session; it stays as it was (`--resume ID --fork` from the shell) |
-| `/watch` TASK | a fork of this session works on TASK in the background; you are told here when it ends |
+| `/watch` TASK | a fork of this session works on TASK in the background; when it is done its turns come back here |
 | `/bg` (`/bg stop ID`) | the background sessions of this folder and their state; end one |
 | `/fg` ID | bring a background session to the foreground, live if it still runs; the current one goes back |
-| `/absorb` [ID] [RULE] | put a finished watch's turns back onto the session it was forked from |
+| `/absorb` [ID] [RULE] | put a finished watch's turns back yourself onto the session it was forked from |
 | `/vim` | vim keys in the input, or the usual ones again (`editor_mode` in config) |
 | `/mouse` | leave selection and scrolling to the terminal, or take them back (`mouse` in config) |
 | `/export` | save the session as a self-contained web page |
@@ -116,9 +116,16 @@ sharing.
 ### Watching something without waiting for it
 
 `/watch tell me when the build ends` forks the conversation, sends the fork that message and runs it in a process of
-its own, so this session stays free and the watch goes on when the window closes. If nothing happened here meanwhile,
-`/absorb` simply continues from the watch. If both sessions went on, it asks how to put them together: this session's
-turns first (`ours`), the watch's first (`theirs`), or one side only (`discard-a` drops this session's turns since the
+its own, so this session stays free and the watch goes on when the window closes.
+
+When the watch is done, the terminal that has this session open absorbs it: its turns go after this session's own, its
+reply is shown, and the model knows of them from your next message on. That waits until the model has finished and you
+are not answering a question. With the window closed it happens when you open the session again. A watch that failed or
+was stopped is left for you, and so is one whose beginning was edited here since; the terminal says so.
+`"absorb_watches": false` in the config leaves every watch to you.
+
+To do it yourself, `/absorb`. If nothing happened here meanwhile, it simply continues from the watch. If both sessions
+went on, it asks how to put them together: this session's turns first (`ours`), the watch's first (`theirs`), or one side only (`discard-a` drops this session's turns since the
 fork, `discard-b` the watch's). The absorbed fork moves to `~/.freehand/trash`.
 
 The same from the shell: `freehand watch TASK`, `freehand bg`, `freehand fg ID`, `freehand absorb ID [--merge RULE]`.

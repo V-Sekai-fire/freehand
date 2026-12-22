@@ -806,7 +806,8 @@ def cmd_watch(args: argparse.Namespace) -> int:
         return 1
     print(d.name)
     print(f"Watching in a fork of {source.name}. `freehand bg` lists it, `freehand fg {d.name}` opens it, "
-          f"`freehand absorb {d.name}` brings it back.", file=sys.stderr)
+          f"`freehand absorb {d.name}` brings it back; a terminal that has that session open does so when it is done.",
+          file=sys.stderr)
     return 0
 
 
